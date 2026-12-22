@@ -1,0 +1,184 @@
+================================================================================
+TEACHER TIMETABLE & REMINDER APPLICATION — TECHNICAL REPORT & DOCUMENTATION
+================================================================================
+
+1. EXECUTIVE SUMMARY
+--------------------------------------------------------------------------------
+The Teacher Timetable & Reminder Application is an Android mobile application built
+for educators to manage their weekly class schedules and receive exact 10-minute
+prior notification reminders before every class.
+
+The application incorporates automated Optical Character Recognition (OCR) powered
+by Google ML Kit to digitize timetable images into structured data, supports raw
+CSV file imports and exports, provides an interactive UI for resolving timetable
+schedule conflicts, and utilizes Android's AlarmManager and BroadcastReceiver
+system for persistent, weekly-recurring notifications even after phone reboots.
+
+
+2. DEPENDENCIES, LIBRARIES & DOWNLOADS
+--------------------------------------------------------------------------------
+When building this Android project, Gradle automatically downloads the required
+SDKs, Google Play Services components, and open-source Jetpack libraries from
+Google Maven Repository (google()) and Maven Central (mavenCentral()).
+
+2.1 Gradle Build Dependencies (app/build.gradle.kts)
+
+* androidx.core:core-ktx:1.12.0
+  - Download Source: Maven Central
+  - Purpose: Kotlin extensions for Android Core framework APIs (Permission handling, system services).
+
+* androidx.appcompat:appcompat:1.6.1
+  - Download Source: Maven Central
+  - Purpose: Provides backward-compatible UI activities (AppCompatActivity) and dialogs (AlertDialog).
+
+* com.google.android.material:material:1.11.0
+  - Download Source: Maven Central
+  - Purpose: Material Design 3 UI component library (Buttons, TextFields, Cards).
+
+* androidx.activity:activity-ktx:1.8.2
+  - Download Source: Maven Central
+  - Purpose: Provides registerForActivityResult and ActivityResultContracts for picking files/images and exporting CSV documents.
+
+* com.google.android.gms:play-services-mlkit-text-recognition:19.0.1
+  - Download Source: Google Maven
+  - Purpose: On-device Optical Character Recognition (OCR) engine for extracting timetable text from uploaded images without requiring an active internet connection.
+
+2.2 External Repositories Configured (settings.gradle.kts)
+  - google(): Google's official Android artifact repository.
+  - mavenCentral(): Primary Java/Kotlin open-source package repository.
+  - https://maven.google.com: Google Maven fallback repository.
+
+
+3. IMPORTED NAMESPACES & PACKAGES
+--------------------------------------------------------------------------------
+The project codebase imports key Android, Kotlin, and Google ML Kit packages across
+its components:
+
+3.1 Android Framework Imports
+  - android.app.AlarmManager: Manages exact time-based hardware alarm triggers (setExactAndAllowWhileIdle).
+  - android.app.NotificationChannel / NotificationManager: Configures Android 8.0+ notification channels (IMPORTANCE_HIGH).
+  - android.app.PendingIntent: Wraps intents sent to BroadcastReceiver when alarms trigger.
+  - android.content.BroadcastReceiver: Receives background system events (BOOT_COMPLETED, alarm triggers).
+  - android.content.Context / Intent: Inter-component navigation and application state management.
+  - android.provider.Settings: Directs users to grant exact alarm permissions (ACTION_REQUEST_SCHEDULE_EXACT_ALARM).
+  - androidx.core.app.NotificationCompat: Builds backward-compatible heads-up notifications with sound, vibration, and lock screen visibility.
+
+3.2 Machine Learning & Vision Imports
+  - com.google.mlkit.vision.common.InputImage: Converts selected image URIs into processed ML Kit bitmap structures.
+  - com.google.mlkit.vision.text.TextRecognition: Client library that initializes and executes the text recognition pipeline.
+  - com.google.mlkit.vision.text.latin.TextRecognizerOptions: Options for Latin alphabet text extraction.
+
+3.3 Data & Standard Utilities
+  - java.util.Calendar: Performs precise day-of-week and minute calculations for class reminders.
+  - java.io.BufferedReader / InputStreamReader / File: Local file I/O for compiled_timetable.csv.
+
+
+4. SYSTEM ARCHITECTURE & COMPONENT DESIGN
+--------------------------------------------------------------------------------
+The application follows standard Android Component Architecture:
+
+Workflow Diagram:
+[Teacher Login Screen (LoginActivity)]
+       |  (Auth PIN: 1234)
+       v
+[Main Dashboard (MainActivity)]
+       |  (Upload CSV / Image OCR)
+       v
+[CSV Parser & Conflict Engine] ---> Stores compiled_timetable.csv
+       |
+       v
+[TimetableScheduler] ---> Registers Exact Alarms in Android AlarmManager
+       |
+       v  (Triggers 10 minutes prior)
+[ClassReminderReceiver] ---> Shows System Notification Bar Alert
+       |                ---> Reschedules Alarm for +7 Days
+       v
+[BootReceiver] ---> Listens for ACTION_BOOT_COMPLETED & restores all alarms on reboot
+
+4.1 Key Code Files & Roles
+
+1. LoginActivity.kt
+   - Handles user authentication with a default PIN (1234).
+   - Persists the logged-in teacher's name into SharedPreferences (AppPrefs).
+
+2. MainActivity.kt
+   - Main dashboard containing options to upload CSV files, scan timetable images via ML Kit OCR, export compiled CSV files, and run instant 5-second test notifications.
+   - Handles interactive conflict resolution dialogs when multiple subjects share the same time slot.
+   - Prompts the user to grant runtime notification and exact alarm permissions.
+
+3. TimetableScheduler.kt
+   - Central scheduling engine. Computes the target date and time for class reminders (subtracting 10 minutes from class start time).
+   - Registers alarms with AlarmManager.setExactAndAllowWhileIdle().
+   - Automatically calculates deterministic request codes (dayOfWeek * 10000 + hour * 100 + minute) to prevent alarm overwrites.
+   - Handles weekly auto-rescheduling logic (rescheduleNextWeek).
+
+4. ClassReminderReceiver.kt
+   - Extends BroadcastReceiver. Triggers when an alarm time arrives.
+   - Posts high-priority (PRIORITY_MAX), heads-up notifications with sound and vibration.
+   - Immediately calls TimetableScheduler.rescheduleNextWeek() to schedule the alarm for 7 days later.
+
+5. BootReceiver.kt
+   - Extends BroadcastReceiver. Listens for system boot (ACTION_BOOT_COMPLETED) and app update (ACTION_MY_PACKAGE_REPLACED) events.
+   - Reads compiled_timetable.csv from local storage and restores all class reminders automatically.
+
+
+5. CORE FEATURE WORKFLOWS
+--------------------------------------------------------------------------------
+5.1 Image OCR Recognition Process
+  1. User clicks "Upload Timetable (Image / OCR)".
+  2. Image is loaded into InputImage.fromFilePath().
+  3. TextRecognition.getClient() processes the image asynchronously.
+  4. Extracted lines are parsed into subject entries, days of the week, and start times.
+  5. Parsed output is written to filesDir/compiled_timetable.csv.
+
+5.2 10-Minute Prior Alert Calculation Logic
+  For a class on dayOfWeek at hour:minute:
+  1. Calculate daysUntil = (dayOfWeek - currentDayOfWeek + 7) % 7.
+  2. Construct classCalendar at hour:minute:00.000 on the target day.
+  3. Compute reminderCalendar = classCalendar - 10 minutes.
+  4. Same-Day Handling:
+     - If daysUntil == 0 and current time is between reminderCalendar and classCalendar (i.e. class starts in less than 10 minutes), the notification triggers immediately.
+     - If daysUntil == 0 and current time is past classCalendar, the alarm is scheduled for next week (+7 days).
+  5. Register alarm with AlarmManager.setExactAndAllowWhileIdle() to bypass Android Doze mode.
+
+
+6. PERMISSIONS & SECURITY DECLARATIONS
+--------------------------------------------------------------------------------
+The following permissions are configured in AndroidManifest.xml:
+
+- android.permission.POST_NOTIFICATIONS (Android 13+ / API 33+)
+  Purpose: Allows posting class reminders to the system notification bar.
+
+- android.permission.SCHEDULE_EXACT_ALARM (Android 12+ / API 31+)
+  Purpose: Grants capability to schedule exact-time alarms.
+
+- android.permission.USE_EXACT_ALARM (Android 13+ / API 33+)
+  Purpose: Permits exact alarm usage for calendar/reminder applications.
+
+- android.permission.RECEIVE_BOOT_COMPLETED (All Android versions)
+  Purpose: Allows BootReceiver to restore alarms after phone reboots.
+
+
+7. HOW TO SETUP AND RUN THE APPLICATION
+--------------------------------------------------------------------------------
+7.1 System Requirements
+  - Android Studio: Android Studio Iguana / Ladybug or newer.
+  - JDK: Java 17 / Kotlin 1.9+.
+  - Min SDK: API 26 (Android 8.0 Oreo).
+  - Target SDK: API 34 (Android 14).
+
+7.2 Build Steps
+  1. Open Android Studio and select Open -> Navigate to TimetableReminder_Final.
+  2. Allow Gradle sync to run (Gradle will automatically download play-services-mlkit-text-recognition and androidx dependencies).
+  3. Connect an Android device or launch an Android Emulator.
+  4. Click Run 'app' (Shift + F10).
+
+7.3 App Usage Guide
+  1. Login: Enter any Teacher Name and password 1234.
+  2. Permissions: Accept the prompt for Notification permissions and grant Alarms & Reminders in settings if prompted.
+  3. Upload Schedule:
+     - Click Upload Timetable (CSV) to pick a .csv file.
+     - Or click Upload Timetable (Image / OCR) to select a timetable image.
+  4. Verification: The app will display the scheduled timetable status along with active 10-minute prior alerts.
+  5. Testing: Click Test Notification (5s) to verify immediate notification delivery.
+================================================================================
